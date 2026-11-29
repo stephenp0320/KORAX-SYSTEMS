@@ -87,7 +87,7 @@ static void on_track_expired(const track_t *track, void *user_data){
     if (track == NULL || user_data == NULL) return;
     koraxd_t *daemon = (koraxd_t *)user_data;
     char line[640];
-    int len = snprintf(line, sizeof line, "{\"event\":\"track_expired\",\"uas_id\":\"%s\"}\n", track->uas_id);
+    int len = track_expired_to_json(track, line, sizeof line);
     if (len < 0 || (size_t)len >= sizeof line) return;
     server_broadcast(&daemon->server, line, (size_t)len);
     export_track_to_json(track);

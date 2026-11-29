@@ -890,6 +890,36 @@ static void test_pipeline_stores_verdict(void){
     ASSERT_EQ_INT(v->findings[0].severity, KX_SEVERITY_ERROR, "pipeline verdict: finding severity stored on the track");
 }
 
+/* Regression (#7): the UAS ID is radio-supplied, so the track_expired event
+   must escape it. Unescaped, a broadcast ID such as  A","uas_id":"B  forged
+   fields and a newline split the NDJSON stream. */
+static void test_track_expired_escapes_uas_id(void){
+    track_t t; memset(&t, 0, sizeof t);
+    strcpy(t.uas_id, "A\"\\\nB");                     /* A " \ <newline> B */
+    char line[256];
+    int len = track_expired_to_json(&t, line, sizeof line);
+    ASSERT_TRUE(len > 0, "track_expired escape: serialises");
+    if (len <= 0) return;
+    ASSERT_EQ_INT((int)strlen(line), len, "track_expired escape: length matches");
+    ASSERT_TRUE(line[len - 1] == '\n', "track_expired escape: ends with newline");
+    ASSERT_TRUE(strchr(line, '\n') == &line[len - 1], "track_expired escape: exactly one line");
+    ASSERT_EQ_STR(line, "{\"event\":\"track_expired\",\"uas_id\":\"A\\\"\\\\\\u000aB\"}\n",
+                  "track_expired escape: quote, backslash and newline escaped");
+}
+
+/* The fix for #7 must not change the event shape consumers already parse. */
+static void test_track_expired_shape_unchanged(void){
+    track_t t; memset(&t, 0, sizeof t);
+    strcpy(t.uas_id, "DRONE123");
+    t.verdict.finding_count = KX_MAX_FINDINGS;        /* findings must not affect the event */
+    char line[640];                                   /* same size koraxd uses */
+    int len = track_expired_to_json(&t, line, sizeof line);
+    ASSERT_EQ_STR(line, "{\"event\":\"track_expired\",\"uas_id\":\"DRONE123\"}\n", "track_expired shape: unchanged");
+    ASSERT_EQ_INT(len, (int)strlen(line), "track_expired shape: length");
+    ASSERT_EQ_INT(track_expired_to_json(&t, line, 10), -2, "track_expired shape: small buffer reports -2");
+    ASSERT_EQ_INT(track_expired_to_json(NULL, line, sizeof line), -1, "track_expired shape: NULL track rejected");
+}
+
 /* ---- Magpie P3 (integrity) + P4 (ID-format) rule tests ---- */
 
 static void test_id_clone(void){
@@ -1149,6 +1179,8 @@ int main(void){
     test_ble_frame_plumbing();
     test_ble_counter_replay_end_to_end();
     test_pipeline_stores_verdict();
+    test_track_expired_escapes_uas_id();
+    test_track_expired_shape_unchanged();
     test_previous_location_tracking();
     test_first_location_has_no_previous();
     test_previous_location_rolls_forward();

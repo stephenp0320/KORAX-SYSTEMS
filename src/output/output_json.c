@@ -164,6 +164,18 @@ int track_to_json(const track_t *track, char *buffer, size_t len){
     return write_json;
 }
 
+int track_expired_to_json(const track_t *track, char *buffer, size_t len){
+    if (track == NULL || buffer == NULL || len == 0) return -1;
+    /* uas_id is radio-supplied: worst case every byte escapes to \u00XX (6x). */
+    char uas_esc[sizeof track->uas_id * 6 + 1];
+    json_escape(track->uas_id, uas_esc, sizeof uas_esc);
+
+    int write_json = snprintf(buffer, len, "{\"event\":\"track_expired\",\"uas_id\":\"%s\"}\n", uas_esc);
+    if (write_json < 0) return -1;
+    if (write_json >= (int)len) return -2;
+    return write_json;
+}
+
 int verdict_to_json(const kx_verdict_t *verdict, char *buffer, size_t len){
     if (verdict == NULL || buffer == NULL || len == 0) return -1;
     char fbuf[FBUF_SIZE];
