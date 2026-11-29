@@ -19,6 +19,11 @@
  * many findings can approach ~1KB) or updates are silently dropped. */
 int track_to_json(const track_t *track, char *buffer, size_t len);
 
+/* Renders the complete NDJSON track_expired event line, including the
+ * trailing '\n', with the radio-supplied UAS ID JSON-escaped. Same -1 / -2
+ * return convention as track_to_json. Event shape is part of the contract. */
+int track_expired_to_json(const track_t *track, char *buffer, size_t len);
+
 /* Renders just the {"validation":{...}} block for a verdict/findings array.
  * Same -1 (bad args/encoding) / -2 (buffer too small) return convention as
  * track_to_json. */
