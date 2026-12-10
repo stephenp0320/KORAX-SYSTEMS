@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <getopt.h>
 #include "daemon/log.h"
+#include <limits.h>
+#include <float.h>
+#include <math.h>
+#include <stdbool.h>
 #define CONFIG_ERR -1
 #define CONFIG_OK 0
 #define APPLY_CONFIG_CLI_COMPLETE 0
@@ -31,8 +35,118 @@ int config_defaults(korax_config_t *cfg) {
     cfg->mqtt_username[0] = '\0';
     cfg->mqtt_password[0] = '\0';
     snprintf(cfg->mqtt_creds_path, sizeof cfg->mqtt_creds_path, "%s", KX_DEFAULT_MQTT_CREDS_PATH);
-    if (cfg->expiry_seconds <= 0)return CONFIG_ERR;
     return CONFIG_OK;
+}
+
+/* Range checks below are written as !(lo <= v && v <= hi) rather than
+ * (v < lo || v > hi): every comparison with NaN is false, so only the
+ * negated form rejects NaN. */
+static int reject_range(const char *field, double value, const char *open, double lo, double hi, const char *close) {
+    log_msg(LOG_ERROR, "invalid config: %s = %g, must be in %s%g, %g%s", field, value, open, lo, hi, close);
+    return CONFIG_ERR;
+}
+
+int config_validate(const korax_config_t *cfg) {
+    if (cfg == NULL) return CONFIG_ERR;
+    const magpie_thresholds_t *th = &cfg->thresholds;
+
+    /* Per-field rules. */
+    if (!(cfg->expiry_seconds > 0 && cfg->expiry_seconds <= KX_MAX_EXPIRY_SECONDS))
+        return reject_range("expiry_seconds", cfg->expiry_seconds, "(", 0, KX_MAX_EXPIRY_SECONDS, "]");
+    if (!(th->grace_seconds >= 0 && th->grace_seconds <= KX_MAX_GRACE_SECONDS))
+        return reject_range("grace_seconds", th->grace_seconds, "[", 0, KX_MAX_GRACE_SECONDS, "]");
+    if (!(th->max_speed_kmh > 0.0 && th->max_speed_kmh <= KX_HARD_MAX_SPEED_KMH))
+        return reject_range("max_speed_kmh", th->max_speed_kmh, "(", 0, KX_HARD_MAX_SPEED_KMH, "]");
+    if (!(th->min_broadcast_hz > 0.0 && th->min_broadcast_hz <= KX_HARD_MAX_BROADCAST_HZ))
+        return reject_range("min_broadcast_hz", th->min_broadcast_hz, "(", 0, KX_HARD_MAX_BROADCAST_HZ, "]");
+    if (!(th->max_climb_ms > 0.0f && th->max_climb_ms <= KX_HARD_MAX_CLIMB_MS))
+        return reject_range("max_climb_ms", th->max_climb_ms, "(", 0, KX_HARD_MAX_CLIMB_MS, "]");
+    if (!(th->id_churn_limit > 0 && th->id_churn_limit <= KX_HARD_MAX_ID_CHURN))
+        return reject_range("id_churn_limit", th->id_churn_limit, "(", 0, KX_HARD_MAX_ID_CHURN, "]");
+    if (!(th->teleport_threshold > 0.0 && th->teleport_threshold <= KX_HARD_MAX_TELEPORT_KMH))
+        return reject_range("teleport_threshold", th->teleport_threshold, "(", 0, KX_HARD_MAX_TELEPORT_KMH, "]");
+    if (!(th->max_operator_distance_km > 0.0 && th->max_operator_distance_km <= KX_HARD_MAX_OP_DIST_KM))
+        return reject_range("max_operator_distance_km", th->max_operator_distance_km, "(", 0, KX_HARD_MAX_OP_DIST_KM, "]");
+    if (!(th->altitude_floor_m > (float)INV_ALT && th->altitude_floor_m < KX_MAX_ALT))
+        return reject_range("altitude_floor_m", th->altitude_floor_m, "(", INV_ALT, KX_MAX_ALT, ")");
+    if (!(th->max_altitude_m > (float)INV_ALT && th->max_altitude_m <= KX_MAX_ALT))
+        return reject_range("max_altitude_m", th->max_altitude_m, "(", INV_ALT, KX_MAX_ALT, "]");
+    if (!(th->sensor_lat >= MIN_SENSOR_LAT && th->sensor_lat <= MAX_SENSOR_LAT))
+        return reject_range("sensor_lat", th->sensor_lat, "[", MIN_SENSOR_LAT, MAX_SENSOR_LAT, "]");
+    if (!(th->sensor_lon >= MIN_SENSOR_LON && th->sensor_lon <= MAX_SENSOR_LON))
+        return reject_range("sensor_lon", th->sensor_lon, "[", MIN_SENSOR_LON, MAX_SENSOR_LON, "]");
+    if (!(cfg->log_level >= MIN_LOG_LEVEL && cfg->log_level <= MAX_LOG_LEVEL))
+        return reject_range("log_level", cfg->log_level, "[", MIN_LOG_LEVEL, MAX_LOG_LEVEL, "]");
+    if (!(cfg->mqtt_qos >= KX_MIN_MQTT_QOS && cfg->mqtt_qos <= KX_MAX_MQTT_QOS))
+        return reject_range("mqtt_qos", cfg->mqtt_qos, "[", KX_MIN_MQTT_QOS, KX_MAX_MQTT_QOS, "]");
+
+    /* Cross-field rules. */
+    if (th->grace_seconds > cfg->expiry_seconds) {
+        log_msg(LOG_ERROR, "invalid config: grace_seconds (%d) must be <= expiry_seconds (%d)", th->grace_seconds, cfg->expiry_seconds);
+        return CONFIG_ERR;
+    }
+    if (th->teleport_threshold <= th->max_speed_kmh) {
+        log_msg(LOG_ERROR, "invalid config: teleport_threshold (%g) must be > max_speed_kmh (%g)", th->teleport_threshold, th->max_speed_kmh);
+        return CONFIG_ERR;
+    }
+    if (th->altitude_floor_m >= th->max_altitude_m) {
+        log_msg(LOG_ERROR, "invalid config: altitude_floor_m (%g) must be < max_altitude_m (%g)", th->altitude_floor_m, th->max_altitude_m);
+        return CONFIG_ERR;
+    }
+    /* (0,0) is the unset default, not a real sensor site. A sensor on the
+     * equator or the Greenwich meridian alone is valid. */
+    if (th->has_sensor_pos && th->sensor_lat == 0.0 && th->sensor_lon == 0.0) {
+        log_msg(LOG_ERROR, "invalid config: has_sensor_pos is set but sensor_lat/sensor_lon are (0, 0)");
+        return CONFIG_ERR;
+    }
+
+    return CONFIG_OK;
+}
+
+/* Parse helpers: syntax and C-type fit only. Business ranges live in
+ * config_validate(). *out is written only on success. */
+static int parse_int(const char *str, int *out) {
+    if (str == NULL || out == NULL) return CONFIG_ERR;
+    char *end;
+    errno = 0;
+    long val = strtol(str, &end, 10);
+    if (end == str || *end != '\0' || errno == ERANGE) return CONFIG_ERR;
+#if LONG_MAX > INT_MAX
+    /* Only needed where long is wider than int (LP64); on ILP32 ERANGE covers it. */
+    if (val < INT_MIN || val > INT_MAX) return CONFIG_ERR;
+#endif
+    *out = (int)val;
+    return CONFIG_OK;
+}
+
+static int parse_double(const char *str, double *out) {
+    if (str == NULL || out == NULL) return CONFIG_ERR;
+    char *end;
+    errno = 0;
+    double val = strtod(str, &end);
+    if (end == str || *end != '\0' || errno == ERANGE || !isfinite(val)) return CONFIG_ERR;
+    *out = val;
+    return CONFIG_OK;
+}
+
+static int parse_float(const char *str, float *out) {
+    double val;
+    if (out == NULL || parse_double(str, &val) != CONFIG_OK) return CONFIG_ERR;
+    if (val < -FLT_MAX || val > FLT_MAX) return CONFIG_ERR;
+    *out = (float)val;
+    return CONFIG_OK;
+}
+
+static int parse_bool(const char *str, bool *out) {
+    if (str == NULL || out == NULL) return CONFIG_ERR;
+    if (strcmp(str, "true") == 0 || strcmp(str, "1") == 0)  { *out = true;  return CONFIG_OK; }
+    if (strcmp(str, "false") == 0 || strcmp(str, "0") == 0) { *out = false; return CONFIG_OK; }
+    return CONFIG_ERR;
+}
+
+static int reject_cli(const char *flag, const char *value) {
+    log_msg(LOG_ERROR, "invalid value '%s' for %s", value, flag);
+    return CONFIG_ERR;
 }
 
 int config_load_file(korax_config_t *cfg, const char *path) {
@@ -118,8 +232,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 double res = strtod(value, &endptr);
                 if (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res > MAX_SPEED_KMH){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, MAX_SPEED_KMH);
+                if (res > KX_HARD_MAX_SPEED_KMH){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_HARD_MAX_SPEED_KMH);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -140,8 +254,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 long res = strtol(value, &endptr, 10);
                 if (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res > KX_ID_CHURN_LIMIT){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %d.", line_counter, value, key, section, KX_ID_CHURN_LIMIT);
+                if (res > KX_HARD_MAX_ID_CHURN){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %d.", line_counter, value, key, section, KX_HARD_MAX_ID_CHURN);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -151,8 +265,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 double res = strtod(value, &endptr);
                 if (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res > KX_TELEPORT_THRESHOLD){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_TELEPORT_THRESHOLD);
+                if (res > KX_HARD_MAX_TELEPORT_KMH){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_HARD_MAX_TELEPORT_KMH);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -162,8 +276,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 double res = strtod(value, &endptr);
                 if (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res < KX_MIN_BROADCAST_RATE){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be >= %.2f.", line_counter, value, key, section, KX_MIN_BROADCAST_RATE);
+                if (!(res > 0.0 && res <= KX_HARD_MAX_BROADCAST_HZ)){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be in (0, %.2f].", line_counter, value, key, section, KX_HARD_MAX_BROADCAST_HZ);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -173,8 +287,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 float res = strtof(value, &endptr);
                 if  (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res > KX_MAX_CLIMB_MS){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_MAX_CLIMB_MS);
+                if (res > KX_HARD_MAX_CLIMB_MS){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_HARD_MAX_CLIMB_MS);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -206,8 +320,8 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 double res = strtod(value, &endptr);
                 if (endptr == value || *endptr != '\0') return CONFIG_ERR;
                 // range validation
-                if (res > KX_MAX_OP_DIST){
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_MAX_OP_DIST);
+                if (res > KX_HARD_MAX_OP_DIST_KM){
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between 0 and %.2f.", line_counter, value, key, section, KX_HARD_MAX_OP_DIST_KM);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -233,11 +347,7 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                     fclose(fp);
                     return CONFIG_ERR;
                 }
-                if (res == 0.0 && cfg->thresholds.has_sensor_pos) {
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Sensor latitude cannot be zero when has_sensor_pos is true.", line_counter, value, key, section);
-                    fclose(fp);
-                    return CONFIG_ERR;
-                }
+                /* The not-(0,0) rule is cross-field and order-dependent; config_validate() owns it. */
                 cfg->thresholds.sensor_lat = res;
 
             } else if (strcmp(section, VALIDATOR_SECTION) == 0 && strcmp(key, "sensor_lon") == 0){
@@ -246,11 +356,6 @@ int config_load_file(korax_config_t *cfg, const char *path) {
                 // range validation
                 if (res < MIN_SENSOR_LON || res > MAX_SENSOR_LON) {
                     log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be between %.2f and %.2f.", line_counter, value, key, section, MIN_SENSOR_LON, MAX_SENSOR_LON);
-                    fclose(fp);
-                    return CONFIG_ERR;
-                }
-                if (res == 0.0 && cfg->thresholds.has_sensor_pos) {
-                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Sensor longitude cannot be zero when has_sensor_pos is true.", line_counter, value, key, section);
                     fclose(fp);
                     return CONFIG_ERR;
                 }
@@ -350,48 +455,49 @@ int config_apply_cli(korax_config_t *cfg, int argc, char **argv){
                 cfg->source_path[sizeof(cfg->source_path) - 1] = '\0';
                 break;
             case 'e':
-                cfg->expiry_seconds = atoi(optarg);
+                if (parse_int(optarg, &cfg->expiry_seconds) != CONFIG_OK) return reject_cli("--expiry", optarg);
                 break;
             case 'g':
-                cfg->thresholds.grace_seconds = atoi(optarg);
+                if (parse_int(optarg, &cfg->thresholds.grace_seconds) != CONFIG_OK) return reject_cli("--grace", optarg);
                 break;
             case 'm':
-                cfg->thresholds.max_speed_kmh = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.max_speed_kmh) != CONFIG_OK) return reject_cli("--max-speed", optarg);
                 break;
             case 'l':
-                cfg->log_level = atoi(optarg);
+                if (parse_int(optarg, &cfg->log_level) != CONFIG_OK) return reject_cli("--log-level", optarg);
                 break;
             case 'c':
+                // The --config option is handled in the main function before calling this function.
                 break;
             case 'o':
-                cfg->thresholds.max_operator_distance_km = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.max_operator_distance_km) != CONFIG_OK) return reject_cli("--max-operator-distance", optarg);
                 break;
             case 't':
-                cfg->thresholds.teleport_threshold = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.teleport_threshold) != CONFIG_OK) return reject_cli("--teleport-threshold", optarg);
                 break;
             case 'k':
-                cfg->thresholds.id_churn_limit = atoi(optarg);
+                if (parse_int(optarg, &cfg->thresholds.id_churn_limit) != CONFIG_OK) return reject_cli("--id-churn-limit", optarg);
                 break;
             case 'v':
-                cfg->thresholds.min_broadcast_hz = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.min_broadcast_hz) != CONFIG_OK) return reject_cli("--min-broadcast-hz", optarg);
                 break;
             case 'j':
-                cfg->thresholds.max_climb_ms = atof(optarg);
+                if (parse_float(optarg, &cfg->thresholds.max_climb_ms) != CONFIG_OK) return reject_cli("--max-climb-ms", optarg);
                 break;
             case 'a':
-                cfg->thresholds.altitude_floor_m = atof(optarg);
+                if (parse_float(optarg, &cfg->thresholds.altitude_floor_m) != CONFIG_OK) return reject_cli("--altitude-floor-m", optarg);
                 break;
             case 'z':
-                cfg->thresholds.max_altitude_m = atof(optarg);
+                if (parse_float(optarg, &cfg->thresholds.max_altitude_m) != CONFIG_OK) return reject_cli("--max-altitude-m", optarg);
                 break;
             case 'x':
-                cfg->thresholds.has_sensor_pos = (strcmp(optarg, "true") == 0 || strcmp(optarg, "1") == 0);
+                if (parse_bool(optarg, &cfg->thresholds.has_sensor_pos) != CONFIG_OK) return reject_cli("--has-sensor-pos", optarg);
                 break;
             case 'y':
-                cfg->thresholds.sensor_lat = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.sensor_lat) != CONFIG_OK) return reject_cli("--sensor-lat", optarg);
                 break;
             case 'w':
-                cfg->thresholds.sensor_lon = atof(optarg);
+                if (parse_double(optarg, &cfg->thresholds.sensor_lon) != CONFIG_OK) return reject_cli("--sensor-lon", optarg);
                 break;
             default:
                 return CONFIG_ERR;

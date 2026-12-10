@@ -215,6 +215,13 @@ int main(int argc, char **argv){
         return 1;
     }
 
+    if (config_validate(&cfg) != 0){
+        log_msg(LOG_ERROR, "invalid configuration");
+        return 1;
+    }
+    /* Re-apply now that file and CLI overrides are in and validated. */
+    log_set_level(cfg.log_level);
+
     koraxd_t daemon;
     memset(&daemon, 0, sizeof daemon);
     daemon.thresholds = cfg.thresholds;
