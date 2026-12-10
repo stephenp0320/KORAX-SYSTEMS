@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <getopt.h>
+#include <math.h>
 
 static int tests_run = 0;
 static int tests_failed = 0;
@@ -583,6 +584,137 @@ static void test_config(void){
     fclose(f);
     ASSERT_TRUE(config_load_file(&cfg, path) != 0, "unknown configuration key is rejected as an error");
 
+    remove(path);
+}
+
+/* Bug 12: each rule gets a failing and a passing case, applied to a fresh
+ * defaults struct. Driving the struct directly covers both file and CLI,
+ * since both end in the same fields. X(name, mutation, expect_ok). */
+#define VALIDATE_CASES(X) \
+    X(defaults_pass,          (void)c,                                                         1) \
+    X(expiry_zero,            c->expiry_seconds = 0,                                           0) \
+    X(expiry_negative,        c->expiry_seconds = -1,                                          0) \
+    X(expiry_over_max,        c->expiry_seconds = KX_MAX_EXPIRY_SECONDS + 1,                   0) \
+    X(expiry_ok,              c->expiry_seconds = 30,                                          1) \
+    X(grace_negative,         c->thresholds.grace_seconds = -1,                                0) \
+    X(grace_over_expiry,      (c->expiry_seconds = 10, c->thresholds.grace_seconds = 11),      0) \
+    X(grace_equal_expiry,     (c->expiry_seconds = 10, c->thresholds.grace_seconds = 10),      1) \
+    X(speed_zero,             c->thresholds.max_speed_kmh = 0.0,                               0) \
+    X(speed_nan,              c->thresholds.max_speed_kmh = NAN,                               0) \
+    X(speed_over_hard,        c->thresholds.max_speed_kmh = KX_HARD_MAX_SPEED_KMH + 1.0,       0) \
+    X(speed_loosened,         c->thresholds.max_speed_kmh = 300.0,                             1) \
+    X(broadcast_zero,         c->thresholds.min_broadcast_hz = 0.0,                            0) \
+    X(broadcast_over_hard,    c->thresholds.min_broadcast_hz = 3.0,                            0) \
+    X(broadcast_loosened,     c->thresholds.min_broadcast_hz = 0.2,                            1) \
+    X(climb_zero,             c->thresholds.max_climb_ms = 0.0f,                               0) \
+    X(climb_inf,              c->thresholds.max_climb_ms = INFINITY,                           0) \
+    X(climb_loosened,         c->thresholds.max_climb_ms = 40.0f,                              1) \
+    X(churn_zero,             c->thresholds.id_churn_limit = 0,                                0) \
+    X(churn_loosened,         c->thresholds.id_churn_limit = 5,                                1) \
+    X(teleport_not_above_spd, c->thresholds.teleport_threshold = 150.0,                        0) \
+    X(teleport_ok,            c->thresholds.teleport_threshold = 6000.0,                       1) \
+    X(op_dist_zero,           c->thresholds.max_operator_distance_km = 0.0,                    0) \
+    X(op_dist_loosened,       c->thresholds.max_operator_distance_km = 20.0,                   1) \
+    X(floor_at_invalid,       c->thresholds.altitude_floor_m = (float)INV_ALT,                 0) \
+    X(floor_not_below_max,    (c->thresholds.altitude_floor_m = 100.0f,                          \
+                               c->thresholds.max_altitude_m = 100.0f),                         0) \
+    X(max_alt_over_limit,     c->thresholds.max_altitude_m = KX_MAX_ALT + 1.0f,                0) \
+    X(floor_ok,               c->thresholds.altitude_floor_m = -100.0f,                        1) \
+    X(log_level_negative,     c->log_level = -1,                                               0) \
+    X(log_level_too_high,     c->log_level = MAX_LOG_LEVEL + 1,                                0) \
+    X(log_level_debug,        c->log_level = MAX_LOG_LEVEL,                                    1) \
+    X(qos_too_high,           c->mqtt_qos = KX_MAX_MQTT_QOS + 1,                               0) \
+    X(qos_ok,                 c->mqtt_qos = KX_MAX_MQTT_QOS,                                   1) \
+    X(sensor_origin,          (c->thresholds.has_sensor_pos = true,                              \
+                               c->thresholds.sensor_lat = 0.0, c->thresholds.sensor_lon = 0.0), 0) \
+    X(sensor_on_equator,      (c->thresholds.has_sensor_pos = true,                              \
+                               c->thresholds.sensor_lat = 0.0, c->thresholds.sensor_lon = 32.5), 1) \
+    X(sensor_on_greenwich,    (c->thresholds.has_sensor_pos = true,                              \
+                               c->thresholds.sensor_lat = 51.48, c->thresholds.sensor_lon = 0.0), 1) \
+    X(sensor_lat_out_of_range,c->thresholds.sensor_lat = 91.0,                                 0) \
+    X(sensor_lon_nan,         c->thresholds.sensor_lon = NAN,                                  0)
+
+#define X_SETTER(name, mutation, ok) static void set_##name(korax_config_t *c){ mutation; }
+VALIDATE_CASES(X_SETTER)
+#undef X_SETTER
+
+static void test_config_validate(void){
+    static const struct {
+        const char *name;
+        void (*mutate)(korax_config_t *);
+        int expect_ok;
+    } cases[] = {
+#define X_ROW(name, mutation, ok) { #name, set_##name, ok },
+        VALIDATE_CASES(X_ROW)
+#undef X_ROW
+    };
+
+    ASSERT_TRUE(config_validate(NULL) != 0, "config_validate(NULL) is rejected");
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++){
+        korax_config_t cfg;
+        config_defaults(&cfg);
+        cases[i].mutate(&cfg);
+        int ok = (config_validate(&cfg) == 0);
+        if (ok != cases[i].expect_ok)
+            printf("  validate case '%s': expected %s\n", cases[i].name, cases[i].expect_ok ? "pass" : "fail");
+        ASSERT_EQ_INT(ok, cases[i].expect_ok, "config_validate table case");
+    }
+}
+
+static int run_cli(korax_config_t *cfg, char *flag, char *value){
+    char *argv[] = { "koraxd", flag, value, NULL };
+    optind = 0;   /* glibc: 0 fully resets getopt state, including nextchar */
+    return config_apply_cli(cfg, 3, argv);
+}
+
+static void test_config_cli(void){
+    korax_config_t cfg;
+
+    /* Parses, but config_validate rejects (ticket acceptance criteria). */
+    config_defaults(&cfg);
+    ASSERT_EQ_INT(run_cli(&cfg, "-l", "-1"), 0, "-l -1 parses");
+    ASSERT_TRUE(config_validate(&cfg) != 0, "-l -1 rejected by validate");
+
+    config_defaults(&cfg);
+    ASSERT_EQ_INT(run_cli(&cfg, "-j", "0"), 0, "-j 0 parses");
+    ASSERT_TRUE(config_validate(&cfg) != 0, "-j 0 rejected by validate");
+
+    /* Rejected at parse time, and the field is left untouched. */
+    config_defaults(&cfg);
+    ASSERT_TRUE(run_cli(&cfg, "-e", "abc") != 0, "non-numeric -e rejected");
+    ASSERT_EQ_INT(cfg.expiry_seconds, EXPIRY_SECONDS, "rejected -e leaves expiry unchanged");
+    ASSERT_TRUE(run_cli(&cfg, "-e", "10abc") != 0, "trailing junk on -e rejected");
+    ASSERT_TRUE(run_cli(&cfg, "-e", "") != 0, "empty -e rejected");
+    ASSERT_TRUE(run_cli(&cfg, "-e", "99999999999999999999") != 0, "overflowing -e rejected");
+    ASSERT_TRUE(run_cli(&cfg, "-m", "nan") != 0, "-m nan rejected");
+    ASSERT_TRUE(run_cli(&cfg, "-j", "inf") != 0, "-j inf rejected");
+    ASSERT_TRUE(run_cli(&cfg, "-x", "maybe") != 0, "non-boolean -x rejected");
+
+    /* -x accepts true/1 (regression: was parsed as int). */
+    config_defaults(&cfg);
+    ASSERT_EQ_INT(run_cli(&cfg, "-x", "true"), 0, "-x true parses");
+    ASSERT_TRUE(cfg.thresholds.has_sensor_pos, "-x true sets has_sensor_pos");
+
+    /* Regression: -j used to write a double through float*, clobbering the
+     * neighbouring altitude_floor_m. */
+    config_defaults(&cfg);
+    float floor_before = cfg.thresholds.altitude_floor_m;
+    ASSERT_EQ_INT(run_cli(&cfg, "-j", "10"), 0, "-j 10 parses");
+    ASSERT_NEAR(cfg.thresholds.max_climb_ms, 10.0, 1e-6, "-j 10 sets max_climb_ms");
+    ASSERT_NEAR(cfg.thresholds.altitude_floor_m, floor_before, 1e-6, "-j leaves altitude_floor_m intact");
+}
+
+static void test_config_file_sensor_equator(void){
+    korax_config_t cfg;
+    config_defaults(&cfg);
+    const char *path = "/tmp/korax_test_sensor.conf";
+    FILE *f = fopen(path, "w");
+    ASSERT_TRUE(f != NULL, "temp sensor config opens for write");
+    if (f == NULL) return;
+    fputs("[validator]\nhas_sensor_pos = true\nsensor_lat = 0.0\nsensor_lon = 32.5\n", f);
+    fclose(f);
+    ASSERT_EQ_INT(config_load_file(&cfg, path), 0, "file: sensor on the equator loads");
+    ASSERT_EQ_INT(config_validate(&cfg), 0, "file: sensor on the equator validates");
     remove(path);
 }
 
@@ -1169,6 +1301,9 @@ int main(void){
     test_output_json();
     test_server_feed();
     test_config();
+    test_config_validate();
+    test_config_cli();
+    test_config_file_sensor_equator();
     test_logging();
     test_pack_multi_drone();
     test_expiry();

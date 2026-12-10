@@ -29,6 +29,15 @@
 #define KX_DEFAULT_TELEPORT_THRESHOLD 5000.0
 #define KX_MAX_EXPIRY_SECONDS 300
 #define KX_MAX_GRACE_SECONDS 60
+/* Hard limits: the widest values config_validate() accepts. Kept separate
+ * from the defaults (MAGPIE_DEFAULT_THRESHOLDS) so an operator can loosen a
+ * threshold as well as tighten it. */
+#define KX_HARD_MAX_SPEED_KMH      500.0
+#define KX_HARD_MAX_BROADCAST_HZ   2.0
+#define KX_HARD_MAX_CLIMB_MS       100.0
+#define KX_HARD_MAX_OP_DIST_KM     100.0
+#define KX_HARD_MAX_ID_CHURN       100
+#define KX_HARD_MAX_TELEPORT_KMH   50000.0
 #define KX_MIN_MQTT_QOS 0
 #define KX_MAX_MQTT_QOS 2
 #define KX_DEFAULT_MQTT_QOS 0
@@ -66,4 +75,7 @@ typedef struct {
 int config_defaults(korax_config_t *cfg);
 int config_load_file(korax_config_t *cfg, const char *path);
 int config_apply_cli(korax_config_t *cfg, int argc, char **argv);
+/* Checks every field and cross-field rule; logs the first failure.
+ * Call once, after defaults -> file -> CLI. */
+int config_validate(const korax_config_t *cfg);
 #endif
