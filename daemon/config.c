@@ -103,6 +103,20 @@ int config_validate(const korax_config_t *cfg) {
     return CONFIG_OK;
 }
 
+const char *config_resolve_path(int argc, char **argv, const char *env) {
+    const char *config_path = KX_DEFAULT_CONFIG_PATH;
+    if (env != NULL && env[0] != '\0') config_path = env;
+
+    for (int i = 1; i < argc - 1; i++){
+        if (strcmp(argv[i], "--config") == 0){
+            config_path = argv[i + 1];
+            break;
+        }
+    }
+
+    return config_path;
+}
+
 /* Parse helpers: syntax and C-type fit only. Business ranges live in
  * config_validate(). *out is written only on success. */
 static int parse_int(const char *str, int *out) {

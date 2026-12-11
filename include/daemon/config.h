@@ -42,6 +42,7 @@
 #define KX_MAX_MQTT_QOS 2
 #define KX_DEFAULT_MQTT_QOS 0
 #define KX_DEFAULT_MQTT_RETAIN false
+#define KX_DEFAULT_CONFIG_PATH "/etc/korax/korax.conf"
 #define KX_DEFAULT_EXPORT_PATH "/var/lib/korax/track_export.json"
 #define OUTPUT_SECTION "output"
 #define CAPTURE_SECTION "capture"
@@ -78,4 +79,5 @@ int config_apply_cli(korax_config_t *cfg, int argc, char **argv);
 /* Checks every field and cross-field rule; logs the first failure.
  * Call once, after defaults -> file -> CLI. */
 int config_validate(const korax_config_t *cfg);
+const char *config_resolve_path(int argc, char **argv, const char *env);
 #endif

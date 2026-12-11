@@ -1,5 +1,4 @@
 #define MQTT_TOPIC_SIZE 128
-#define CONFIG_PATH "/etc/korax/korax.conf"
 
 typedef struct {
     FILE *source;

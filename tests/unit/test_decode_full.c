@@ -1283,6 +1283,27 @@ static void test_eu_class_consistency(void){
                   "undeclared category and class are not judged");
 }
 
+static void test_config_resolve_path(void){
+    char *no_flag[]   = { "koraxd", NULL };
+    char *with_flag[] = { "koraxd", "--config", "/cli.conf", NULL };
+
+    ASSERT_EQ_STR(config_resolve_path(1, no_flag, NULL), KX_DEFAULT_CONFIG_PATH,
+                  "no env, no flag -> default");
+
+    ASSERT_EQ_STR(config_resolve_path(1, no_flag, "/env.conf"), "/env.conf",
+                  "env overrides default");
+
+    ASSERT_EQ_STR(config_resolve_path(3, with_flag, "/env.conf"), "/cli.conf",
+                  "--config overrides env");
+
+    ASSERT_EQ_STR(config_resolve_path(1, no_flag, ""), KX_DEFAULT_CONFIG_PATH,
+                  "empty env falls back to default");
+
+    char *dangling[] = { "koraxd", "--config", NULL };
+    ASSERT_EQ_STR(config_resolve_path(2, dangling, NULL), KX_DEFAULT_CONFIG_PATH,
+                  "--confiJg without a value is ignored");
+}
+
 int main(void){
     printf("Running Raven decoder tests (real ODID fixtures)...\n\n");
     test_string_helpers();
@@ -1336,6 +1357,7 @@ int main(void){
     test_uasid_format();
     test_operator_id_format();
     test_eu_class_consistency();
+    test_config_resolve_path();
     printf("\nTests run   : %d\n", tests_run);
     printf("Tests failed: %d\n", tests_failed);
     if (tests_failed == 0) { printf("\nALL TESTS PASSED\n"); return 0; }
