@@ -1,0 +1,82 @@
+# Azure Pipelines CI for Korax. Port of .github/workflows/ci.yml.
+#
+# PR gating: Azure Repos ignores the `pr:` keyword. Builds on pull requests
+# come from a Build Validation branch policy on main that points at this
+# pipeline (Project settings -> Repos -> Policies -> main).
+
+trigger:
+  branches:
+    include: [ main ]
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  APT_DEPS: libbluetooth-dev
+
+jobs:
+  - job: build_test
+    displayName: Build and test
+    strategy:
+      matrix:
+        gcc:
+          CC: gcc
+        clang:
+          CC: clang
+    steps:
+      - checkout: self
+      - script: sudo apt-get update && sudo apt-get install -y $(APT_DEPS)
+        displayName: Install BlueZ dev headers
+      - script: cmake -S . -B build -DKORAX_WERROR=ON
+        displayName: Configure ($(CC), warnings as errors)
+      - script: cmake --build build
+        displayName: Build
+      - script: ctest --test-dir build --output-on-failure
+        displayName: Test
+
+  - job: sanitizers
+    displayName: ASan/UBSan
+    steps:
+      - checkout: self
+      - script: sudo apt-get update && sudo apt-get install -y $(APT_DEPS)
+        displayName: Install BlueZ dev headers
+      # -fno-sanitize-recover=all: without it UBSan only prints a report and
+      # the test still exits 0, so undefined behaviour would not fail CI.
+      - script: >
+          cmake -S . -B build
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+        displayName: Configure with sanitizers
+      - script: cmake --build build
+        displayName: Build
+      - script: ctest --test-dir build --output-on-failure
+        displayName: Test
+
+  - job: fuzz
+    displayName: libFuzzer smoke run
+    variables:
+      CC: clang
+    steps:
+      - checkout: self
+      - script: sudo apt-get update && sudo apt-get install -y $(APT_DEPS)
+        displayName: Install BlueZ dev headers
+      - script: cmake -S . -B build -DKORAX_BUILD_FUZZERS=ON
+        displayName: Configure (Clang, fuzzers on)
+      - script: cmake --build build --target fuzz_decode_message
+        displayName: Build fuzz_decode_message
+      # Bounded smoke run, not a campaign: catches regressions on every
+      # push without stalling CI. Longer runs belong in a scheduled job.
+      - script: ./build/fuzz_decode_message -max_total_time=60 -max_len=4096
+        displayName: Run fuzz_decode_message for 60s
+      - task: CopyFiles@2
+        displayName: Collect crash reproducers
+        condition: failed()
+        inputs:
+          SourceFolder: $(Build.SourcesDirectory)
+          Contents: crash-*
+          TargetFolder: $(Build.ArtifactStagingDirectory)/fuzz
+      - task: PublishPipelineArtifact@1
+        displayName: Upload crash reproducers
+        condition: failed()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/fuzz
+          artifact: fuzz-decode-message-crash
