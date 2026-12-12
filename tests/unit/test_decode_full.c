@@ -632,7 +632,11 @@ static void test_config(void){
     X(sensor_on_greenwich,    (c->thresholds.has_sensor_pos = true,                              \
                                c->thresholds.sensor_lat = 51.48, c->thresholds.sensor_lon = 0.0), 1) \
     X(sensor_lat_out_of_range,c->thresholds.sensor_lat = 91.0,                                 0) \
-    X(sensor_lon_nan,         c->thresholds.sensor_lon = NAN,                                  0)
+    X(sensor_lon_nan,         c->thresholds.sensor_lon = NAN,                                  0) \
+    X(export_max_zero,      c->export_max_mb = 0,                                              0) \
+    X(export_max_over_hard, c->export_max_mb = 1025,                                            0) \
+    X(export_max_min_ok,    c->export_max_mb = 1,                                               1) \
+    X(export_max_hard_ok,   c->export_max_mb = 1024,                                            1)
 
 #define X_SETTER(name, mutation, ok) static void set_##name(korax_config_t *c){ mutation; }
 VALIDATE_CASES(X_SETTER)
@@ -1304,6 +1308,30 @@ static void test_config_resolve_path(void){
                   "--confiJg without a value is ignored");
 }
 
+static void test_config_export_max_mb(void){
+    korax_config_t cfg;
+    config_defaults(&cfg);
+    ASSERT_EQ_INT(cfg.export_max_mb, KX_DEFAULT_EXPORT_MAX_MB, "default export_max_mb");
+
+    const char *path = "/tmp/korax_test_export.conf";
+    FILE *f = fopen(path, "w");
+    ASSERT_TRUE(f != NULL, "temp config opens for write");
+    if (f == NULL) return;
+    fputs("[output]\nexport_max_mb = 5\n", f);
+    fclose(f);
+    ASSERT_EQ_INT(config_load_file(&cfg, path), 0, "file: export_max_mb loads");
+    ASSERT_EQ_INT(cfg.export_max_mb, 5, "file sets export_max_mb");
+
+    ASSERT_EQ_INT(run_cli(&cfg, "--export-max-mb", "7"), 0, "CLI export-max-mb parses");
+    ASSERT_EQ_INT(cfg.export_max_mb, 7, "CLI overrides file");
+    ASSERT_TRUE(run_cli(&cfg, "--export-max-mb", "abc") != 0, "non-numeric export-max-mb rejected");
+
+    f = fopen(path, "w");
+    if (f != NULL) { fputs("[output]\nexport_max_mb = lots\n", f); fclose(f); }
+    ASSERT_TRUE(config_load_file(&cfg, path) != 0, "file: non-numeric export_max_mb rejected");
+    remove(path);
+}
+
 int main(void){
     printf("Running Raven decoder tests (real ODID fixtures)...\n\n");
     test_string_helpers();
@@ -1358,6 +1386,7 @@ int main(void){
     test_operator_id_format();
     test_eu_class_consistency();
     test_config_resolve_path();
+    test_config_export_max_mb();
     printf("\nTests run   : %d\n", tests_run);
     printf("Tests failed: %d\n", tests_failed);
     if (tests_failed == 0) { printf("\nALL TESTS PASSED\n"); return 0; }

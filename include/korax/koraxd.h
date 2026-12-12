@@ -18,4 +18,5 @@ typedef struct {
     int mqtt_qos;
     bool mqtt_retain;
     char track_export_path[256];
+    int export_max_mb;
 } koraxd_t;

@@ -28,6 +28,7 @@ int config_defaults(korax_config_t *cfg) {
     cfg->mqtt_port = KX_DEFAULT_MQTT_PORT;
     cfg->mqtt_qos = KX_DEFAULT_MQTT_QOS;
     cfg->mqtt_retain = KX_DEFAULT_MQTT_RETAIN;
+    
     snprintf(cfg->mqtt_topic, sizeof cfg->mqtt_topic, "%s", KX_DEFAULT_MQTT_TOPIC);
     cfg->mqtt_tls_ca_path[0] = '\0';
     cfg->mqtt_tls_cert_path[0] = '\0';
@@ -35,6 +36,7 @@ int config_defaults(korax_config_t *cfg) {
     cfg->mqtt_username[0] = '\0';
     cfg->mqtt_password[0] = '\0';
     snprintf(cfg->mqtt_creds_path, sizeof cfg->mqtt_creds_path, "%s", KX_DEFAULT_MQTT_CREDS_PATH);
+    cfg->export_max_mb = KX_DEFAULT_EXPORT_MAX_MB;
     return CONFIG_OK;
 }
 
@@ -79,6 +81,8 @@ int config_validate(const korax_config_t *cfg) {
         return reject_range("log_level", cfg->log_level, "[", MIN_LOG_LEVEL, MAX_LOG_LEVEL, "]");
     if (!(cfg->mqtt_qos >= KX_MIN_MQTT_QOS && cfg->mqtt_qos <= KX_MAX_MQTT_QOS))
         return reject_range("mqtt_qos", cfg->mqtt_qos, "[", KX_MIN_MQTT_QOS, KX_MAX_MQTT_QOS, "]");
+    if (!(cfg->export_max_mb >= KX_MIN_EXPORT_MAX_MB && cfg->export_max_mb <= KX_HARD_MAX_EXPORT_MB))
+        return reject_range("export_max_mb", cfg->export_max_mb, "[", KX_MIN_EXPORT_MAX_MB, KX_HARD_MAX_EXPORT_MB, "]");
 
     /* Cross-field rules. */
     if (th->grace_seconds > cfg->expiry_seconds) {
@@ -215,6 +219,15 @@ int config_load_file(korax_config_t *cfg, const char *path) {
             if (strcmp(section, OUTPUT_SECTION) == 0 && strcmp(key, "socket_path") == 0) {
                 strncpy(cfg->socket_path, value, sizeof(cfg->socket_path) - 1);
                 cfg->socket_path[sizeof(cfg->socket_path) - 1] = '\0';
+
+            } else if (strcmp(section, OUTPUT_SECTION) == 0 && strcmp(key, "export_max_mb") == 0) {
+                int res;
+                if (parse_int(value, &res) != CONFIG_OK) {
+                    log_msg(LOG_ERROR, "Error line %d: Invalid value '%s' for key '%s' in section '[%s]'. Must be an integer.", line_counter, value, key, section);
+                    fclose(fp);
+                    return CONFIG_ERR;
+                }
+                cfg->export_max_mb = res;
 
             } else if (strcmp(section, CAPTURE_SECTION) == 0 && strcmp(key, "source") == 0) {
                 strncpy(cfg->source_path, value, sizeof(cfg->source_path) - 1);
@@ -455,6 +468,7 @@ int config_apply_cli(korax_config_t *cfg, int argc, char **argv){
         {"has-sensor-pos",          required_argument, 0, 'x'},
         {"sensor-lat",              required_argument, 0, 'y'},
         {"sensor-lon",              required_argument, 0, 'w'},
+        {"export-max-mb",           required_argument, 0, 'b'},
         {0, 0, 0, 0}
     };
     int c;
@@ -463,6 +477,9 @@ int config_apply_cli(korax_config_t *cfg, int argc, char **argv){
             case 's':
                 strncpy(cfg->socket_path, optarg, sizeof(cfg->socket_path) - 1);
                 cfg->socket_path[sizeof(cfg->socket_path) - 1] = '\0';
+                break;
+            case 'b':
+                if (parse_int(optarg, &cfg->export_max_mb) != CONFIG_OK) return reject_cli("--export-max-mb", optarg);
                 break;
             case 'f':
                 strncpy(cfg->source_path, optarg, sizeof(cfg->source_path) - 1);

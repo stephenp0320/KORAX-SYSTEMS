@@ -50,6 +50,10 @@
 #define VALIDATOR_SECTION "validator"
 #define LOG_SECTION "log"
 #define MQTT_SECTION "mqtt"
+#define MAX_EXPORT_PATH_LENGTH 256
+#define KX_DEFAULT_EXPORT_MAX_MB 10
+#define KX_MIN_EXPORT_MAX_MB 1
+#define KX_HARD_MAX_EXPORT_MB 1024
 
 /* Mirrors [output]/[capture]/[tracks]/[validator]/[log]/[mqtt] INI sections. */
 typedef struct {
@@ -70,6 +74,7 @@ typedef struct {
     int   mqtt_qos;
     bool  mqtt_retain;
     char  track_export_path[256];
+    int export_max_mb;
     magpie_thresholds_t thresholds;
 } korax_config_t;
 

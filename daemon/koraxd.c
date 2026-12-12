@@ -53,6 +53,35 @@ static int hexline_to_bytes(const char *line, uint8_t *out, int max){
     return n;
 }
 
+int export_rotate_needed(const char *path, int max_mb){
+    if (path == NULL || max_mb <=0) return EXPORT_ERR;
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL){
+        if (errno == ENOENT) return EXPORT_SUCCESS;
+        log_msg(LOG_ERROR, "Failed to open %s for reading: %s", path, strerror(errno));
+        return EXPORT_ERR;
+    }
+
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fclose(fp);
+    if (size < 0){
+        log_msg(LOG_ERROR, "Failed to determine size of %s: %s", path, strerror(errno));
+        return EXPORT_ERR;
+    }
+
+    if (size > (long)max_mb * 1024 * 1024){
+        char backup_path[512];
+        snprintf(backup_path, sizeof backup_path, "%s.bak", path);
+        if (rename(path, backup_path) != 0){
+            log_msg(LOG_ERROR, "Failed to rotate %s to %s: %s", path, backup_path, strerror(errno));
+            return EXPORT_ERR;
+        }
+        log_msg(LOG_INFO, "Rotated %s to %s", path, backup_path);
+    }
+    return EXPORT_SUCCESS;
+}
+
 static int export_track_to_json(const track_t *track){
     if (track == NULL) return EXPORT_ERR;
     
@@ -63,6 +92,12 @@ static int export_track_to_json(const track_t *track){
     int json_content = track_to_json(track, fbuf, fbuf_size);
     if (json_content < 0) {
         log_msg(LOG_ERROR, "Failed to convert track to JSON");
+        free(fbuf);
+        return EXPORT_ERR;
+    }
+
+    if (export_rotate_needed(g_daemon->track_export_path, g_daemon->export_max_mb)){
+        log_msg(LOG_ERROR, "Failed to rotate export file %s", g_daemon->track_export_path);
         free(fbuf);
         return EXPORT_ERR;
     }
@@ -219,6 +254,7 @@ int main(int argc, char **argv){
     daemon.running = 1;
     daemon.last_sweep = time(NULL);
     daemon.expiry_seconds = cfg.expiry_seconds;
+    daemon.export_max_mb = cfg.export_max_mb;
     snprintf(daemon.track_export_path, sizeof daemon.track_export_path, "%s", cfg.track_export_path);
     track_table_init(&daemon.table);
     #ifdef KORAX_WITH_MQTT
